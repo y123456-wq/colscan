@@ -175,13 +175,12 @@ int main(int argc, char** argv) {
   printf("raw_bytes=%llu\n", static_cast<unsigned long long>(raw_bytes));
   printf("dict_enc_bytes=%llu\n", static_cast<unsigned long long>(enc_bytes));
   printf("dict_rle_bytes=%llu\n", static_cast<unsigned long long>(rle_bytes));
-  printf("zones=%zu zone_skipped=%u\n", zones.size(), skipped);
-  printf("row_hits=%llu row_sum=%llu\n",
-         static_cast<unsigned long long>(row_hits),
-         static_cast<unsigned long long>(row_sum));
-  printf("col_hits=%llu col_sum=%llu\n",
-         static_cast<unsigned long long>(hits.size()),
-         static_cast<unsigned long long>(col_sum));
+  printf("zones=%zu\n", zones.size());
+  printf("zone_skipped=%u\n", skipped);
+  printf("row_hits=%llu\n", static_cast<unsigned long long>(row_hits));
+  printf("row_sum=%llu\n", static_cast<unsigned long long>(row_sum));
+  printf("col_hits=%llu\n", static_cast<unsigned long long>(hits.size()));
+  printf("col_sum=%llu\n", static_cast<unsigned long long>(col_sum));
   printf("dict_encode_us=%llu\n", static_cast<unsigned long long>(t1 - t0));
   printf("rle_encode_us=%llu\n", static_cast<unsigned long long>(t2 - t1));
   printf("zone_build_us=%llu\n", static_cast<unsigned long long>(t4 - t3));
