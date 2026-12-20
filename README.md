@@ -23,8 +23,11 @@ colscan/
   colscan/
     encoding.py   # 字典编码、RLE 编解码、字节估算
     store.py      # Column / ColumnStore、Zone Map、谓词下推、分组聚合
+  cpp/
+    colscan_core.cpp  # C++ 核心：保序字典编码 + RLE + Zone Map 跳块 + 谓词下推
   tests/
-    test_colscan.py  # 10 个单元测试：编码对拍、Zone Map、过滤、聚合
+    test_colscan.py   # 10 个单元测试：编码对拍、Zone Map、过滤、聚合
+    test_cpp_equiv.py # C++ 与 Python 的一致性对拍（CI 上编译运行）
   bench.py         # 可复现 benchmark（固定 seed=42）
   .github/workflows/tests.yml
 ```
@@ -73,10 +76,26 @@ python bench.py                           # benchmark
 - **块大小 256**：块太小 Zone Map 本身开销大，太大跳块粒度粗；256 是原型的折中值。
 - **摘要缓存**：Zone Map 构建时算一次并缓存，查询复用，模拟真实引擎把摘要常驻内存。
 
+## C++ 核心：保序字典编码（order-preserving dictionary）
+
+`cpp/colscan_core.cpp` 是同一套机制的 C++ 实现，并做了一个内核级增量 —— **保序字典编码**：
+字典 id 按值的字典序分配，使整数 id 的 `min/max` 与原字符串 `min/max` 等价，
+**Zone Map 跳块判断从字符串比较降为整数比较**。这与 ClickHouse / Doris 低基数列字典的常见做法同源。
+
+```bash
+g++ -O2 -std=c++17 -o colscan_core cpp/colscan_core.cpp
+./colscan_core 200000 42      # 与 Python bench 相同的行数与 seed
+```
+
+程序内部先做行式 vs 列式的自校验（命中数与求和必须一致，否则以非零码退出）；
+CI 上 `tests/test_cpp_equiv.py` 进一步把 C++ 结果与 Python `ColumnStore` 对拍：
+过滤命中行数一致、聚集数据下 Zone Map 确实裁块。两个语言版本机制同源、结果可对拍。
+
 ## 测试
 
 覆盖：字典/RLE 编解码往返、空输入、Zone Map 边界、等值/范围过滤、无命中、
-sum/count/avg 聚合、编码列与行存结果对拍。10 个测试全部通过，CI 在 push/PR 时自动运行。
+sum/count/avg 聚合、编码列与行存结果对拍；外加 C++ 核心与 Python 的一致性对拍。
+12 个测试在 CI 上运行（C++ 对拍测试在无 g++ 的本机自动跳过），CI 在 push/PR 时自动编译运行 C++ 核心。
 
 ## License
 
