@@ -1,0 +1,83 @@
+# colscan
+
+零依赖的**列式查询引擎原型**，用 Python 标准库实现 OLAP 引擎的三块核心机制：
+**列式存储 + 字典编码 / RLE**、**Zone Map 数据跳块**、**谓词下推 + 分组聚合**。
+
+> 定位：教学与原型项目 —— 用最少的代码把列式引擎"为什么快"讲清楚，并可对拍验证。
+> 不追求生产级性能，纯 Python 层不主张聚合提速。
+
+## 它解决什么问题
+
+行式存储把一行的所有字段挨着放，查 `WHERE city='beijing'` 要把每行整条读出来再取 city；
+列式存储把同一列连续放，配合两块优化：
+
+1. **字典编码 + RLE**：低基数列（城市、状态、类型）只存一份字典，数据列存整数 id，
+   连续相同 id 用游程编码 `(值, 次数)` 合并。按维度聚集落盘时压缩尤其明显。
+2. **Zone Map 跳块**：每 256 行一个块，缓存块的 `min/max`。查询先用谓词和摘要比对，
+   整块不可能命中就直接跳过，只在候选块里逐行过滤 —— 这就是 Data Skipping。
+
+## 目录结构
+
+```
+colscan/
+  colscan/
+    encoding.py   # 字典编码、RLE 编解码、字节估算
+    store.py      # Column / ColumnStore、Zone Map、谓词下推、分组聚合
+  tests/
+    test_colscan.py  # 10 个单元测试：编码对拍、Zone Map、过滤、聚合
+  bench.py         # 可复现 benchmark（固定 seed=42）
+  .github/workflows/tests.yml
+```
+
+## 快速开始
+
+```python
+from colscan import ColumnStore
+
+store = ColumnStore({
+    'city':   ['bj', 'bj', 'sh', 'sh', 'bj'],
+    'amount': [10,   20,   30,   40,   50],
+}, encode=True)
+
+# 谓词下推：Zone Map 先跳块，再逐行过滤
+ids = store.scan_filter('city', '==', 'bj')      # [0, 1, 4]
+
+# 分组聚合：sum / count / avg
+store.aggregate('city', 'amount', ids, 'sum')    # {'bj': 80}
+```
+
+```bash
+python -m unittest discover -s tests -v   # 10 tests
+python bench.py                           # benchmark
+```
+
+## benchmark 结果
+
+环境：Python 3.13，N = 200,000，固定 seed = 42，数据按维度聚集落盘（OLAP 常见布局），
+对比基准为行式 Python `list`。数字来自本地实测，可复现。
+
+| 指标 | 行式 list | colscan | 结论 |
+|---|---|---|---|
+| 存储占用（city 列） | 11,266,676 B | 5,600,338 B（字典编码） | **节省 50.3%** |
+| 过滤耗时（`city='beijing'`） | 0.0053 s | 0.0024 s（Zone Map 跳块） | **加速 2.23x** |
+| 分组聚合结果 | 基准 | 逐项对拍一致 | 正确性成立 |
+
+说明：
+- 存储口径保守 —— 只算字典编码（字典 + 每行整数 id），未叠加 RLE 的理想压缩。
+- 纯 Python 层聚合有函数调用开销，不主张聚合提速；聚合模块的价值在于**与查询下推组合后结果正确**。
+- 真实引擎用 C++/Rust + 向量化指令，加速比远高于纯 Python 原型；本项目只演示机制。
+
+## 设计权衡
+
+- **是否编码**：仅当列的不同值个数 ≤ 总数一半时编码，避免高基数列（如金额、id）字典膨胀。
+- **块大小 256**：块太小 Zone Map 本身开销大，太大跳块粒度粗；256 是原型的折中值。
+- **摘要缓存**：Zone Map 构建时算一次并缓存，查询复用，模拟真实引擎把摘要常驻内存。
+
+## 测试
+
+覆盖：字典/RLE 编解码往返、空输入、Zone Map 边界、等值/范围过滤、无命中、
+sum/count/avg 聚合、编码列与行存结果对拍。10 个测试全部通过，CI 在 push/PR 时自动运行。
+
+## License
+
+MIT
