@@ -29,6 +29,8 @@ colscan/
     test_colscan.py   # 10 个单元测试：编码对拍、Zone Map、过滤、聚合
     test_cpp_equiv.py # C++ 与 Python 的一致性对拍（CI 上编译运行）
   bench.py         # 可复现 benchmark（固定 seed=42）
+  bench_matrix.py  # 4 分布 × 3 规模矩阵，逐格行式/列式对拍
+  docs/benchmark-matrix.md  # 矩阵实测结果（由 bench_matrix.py 生成）
   .github/workflows/tests.yml
 ```
 
@@ -50,8 +52,9 @@ store.aggregate('city', 'amount', ids, 'sum')    # {'bj': 80}
 ```
 
 ```bash
-python -m unittest discover -s tests -v   # 10 tests
-python bench.py                           # benchmark
+python -m unittest discover -s tests -v   # 10 Python tests (+2 C++ 对拍，需 g++)
+python bench.py                           # 单布局 benchmark
+python bench_matrix.py                    # 多分布 × 多规模矩阵，生成 docs/benchmark-matrix.md
 ```
 
 ## benchmark 结果
@@ -70,6 +73,20 @@ python bench.py                           # benchmark
 - 纯 Python 层聚合有函数调用开销，不主张聚合提速；聚合模块的价值在于**与查询下推组合后结果正确**。
 - 真实引擎用 C++/Rust + 向量化指令，加速比远高于纯 Python 原型；本项目只演示机制。
 
+### 不同数据分布的边界（矩阵实测）
+
+`docs/benchmark-matrix.md` 给出 4 种分布 × 3 种规模的逐格结果（每格先做行式/列式结果对拍）：
+
+| 分布 | 编码 | Zone Map 跳块 | 过滤表现（N=200,000） |
+|---|---|---|---|
+| `clustered`（按维度聚集） | 启用，省 50.3% | 651/782（83.2%） | 1.91x |
+| `shuffled`（同基数打乱） | 启用，省 50.3% | 0/782（0%） | 0.30x（跳不动 + 查表开销） |
+| `low_card`（2 值随机） | 启用，省 44.0% | 0/782（0%） | 0.30x |
+| `high_card`（全不同值） | 自动关闭，避免字典膨胀 | 739/782（94.5%） | 7.64x（目标值较小，多数块被裁） |
+
+结论：字典编码省空间与 Zone Map 跳块是两件事，跳块收益依赖数据布局；
+高基数列按 `distinct <= length/2` 关闭编码，避免字典反而膨胀。
+
 ## 设计权衡
 
 - **是否编码**：仅当列的不同值个数 ≤ 总数一半时编码，避免高基数列（如金额、id）字典膨胀。
@@ -85,6 +102,11 @@ python bench.py                           # benchmark
 ```bash
 g++ -O2 -std=c++17 -o colscan_core cpp/colscan_core.cpp
 ./colscan_core 200000 42      # 与 Python bench 相同的行数与 seed
+./colscan_core --self-test    # 空输入 / 块边界 / 全同值 / 全不同值 / 越界目标
+
+# 带内存与未定义行为检查运行边界自测与主路径
+g++ -O1 -g -std=c++17 -fsanitize=address,undefined -o colscan_core_asan cpp/colscan_core.cpp
+./colscan_core_asan --self-test
 ```
 
 程序内部先做行式 vs 列式的自校验（命中数与求和必须一致，否则以非零码退出）；
@@ -95,7 +117,8 @@ CI 上 `tests/test_cpp_equiv.py` 进一步把 C++ 结果与 Python `ColumnStore`
 
 覆盖：字典/RLE 编解码往返、空输入、Zone Map 边界、等值/范围过滤、无命中、
 sum/count/avg 聚合、编码列与行存结果对拍；外加 C++ 核心与 Python 的一致性对拍。
-12 个测试在 CI 上运行（C++ 对拍测试在无 g++ 的本机自动跳过），CI 在 push/PR 时自动编译运行 C++ 核心。
+12 个 Python 测试在 CI 上运行（C++ 对拍测试在无 g++ 的本机自动跳过）；CI 另跑
+12 格 benchmark 矩阵对拍、C++ 边界自测与 ASan/UBSan 编译运行，覆盖空输入、块边界与越界目标。
 
 ## License
 

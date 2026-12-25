@@ -15,7 +15,14 @@ jobs:
           python-version: "3.11"
       - name: Run unit tests (Python)
         run: python -m unittest discover -s tests -v
+      - name: Benchmark matrix (correctness)
+        run: python bench_matrix.py --check
       - name: Build C++ core (order-preserving dict + Zone Map)
         run: |
           g++ -O2 -std=c++17 -o build/colscan_core cpp/colscan_core.cpp
           ./build/colscan_core 200000 42
+      - name: C++ boundary self-tests (ASan/UBSan)
+        run: |
+          g++ -O1 -g -std=c++17 -fsanitize=address,undefined -fno-omit-frame-pointer -o build/colscan_core_asan cpp/colscan_core.cpp
+          ./build/colscan_core_asan --self-test
+          ./build/colscan_core_asan 20000 42
