@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <random>
 #include <string>
 #include <unordered_map>
@@ -94,9 +95,62 @@ std::vector<uint32_t> scan_eq(const std::vector<Zone>& zones,
   return hits;
 }
 
+// 内核边界自测：空输入、单元素、块边界、全同值、全不同值、越界目标。
+// 独立入口，不依赖 Python；CI 同时以 ASan/UBSan 编译运行。
+int run_self_tests() {
+  auto check = [](bool cond, const char* name) {
+    if (!cond) {
+      printf("SELFTEST_FAIL=%s\n", name);
+      return false;
+    }
+    return true;
+  };
+
+  // 1) 空输入
+  std::vector<std::string> empty;
+  if (!check(dict_encode_ordered(empty).codes.empty(), "empty_dict")) return 1;
+  if (!check(rle_encode({}).empty(), "empty_rle")) return 1;
+  if (!check(compute_zones({}).empty(), "empty_zones")) return 1;
+  if (!check(scan_eq({}, {}, 0).empty(), "empty_scan")) return 1;
+
+  // 2) 全同值 × 块边界（255/256/257 覆盖 kBlockSize 前后）
+  for (uint32_t n : {1u, 255u, 256u, 257u, 512u, 513u}) {
+    std::vector<std::string> vals(n, "same");
+    DictResult d = dict_encode_ordered(vals);
+    std::vector<Run> runs = rle_encode(d.codes);
+    std::vector<Zone> zones = compute_zones(d.codes);
+    std::vector<uint32_t> hits = scan_eq(zones, d.codes, 0);
+    if (!check(d.table.size() == 1, "single_dict")) return 1;
+    if (!check(runs.size() == 1 && runs[0].length == n, "single_rle")) return 1;
+    if (!check(zones.size() == (n + kBlockSize - 1) / kBlockSize, "block_count")) return 1;
+    if (!check(hits.size() == n, "single_hits")) return 1;
+    for (uint32_t i = 0; i < n; ++i) {
+      if (!check(hits[i] == i, "hit_order")) return 1;
+    }
+  }
+
+  // 3) 全不同值 + 越界目标 id
+  {
+    std::vector<std::string> vals;
+    for (int i = 0; i < 600; ++i) vals.push_back(std::to_string(600 - i));
+    DictResult d = dict_encode_ordered(vals);
+    std::vector<Zone> zones = compute_zones(d.codes);
+    if (!check(d.table.size() == 600, "unique_dict")) return 1;
+    if (!check(scan_eq(zones, d.codes, 99999u).empty(), "out_of_range_target")) return 1;
+    for (uint32_t i = 0; i < 600; ++i) {
+      std::vector<uint32_t> hits = scan_eq(zones, d.codes, i);
+      if (!check(hits.size() == 1 && hits[0] == 599u - i, "unique_hit")) return 1;
+    }
+  }
+
+  printf("SELFTEST=OK groups=3\n");
+  return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
+  if (argc > 1 && std::string(argv[1]) == "--self-test") return run_self_tests();
   const uint32_t n = argc > 1 ? static_cast<uint32_t>(std::atoi(argv[1])) : 200000u;
   const uint32_t seed = argc > 2 ? static_cast<uint32_t>(std::atoi(argv[2])) : 42u;
   const char* kCities[] = {"beijing", "shanghai", "guangzhou",
@@ -156,7 +210,9 @@ int main(int argc, char** argv) {
   // 4) 列式：Zone Map 跳块 + 谓词下推（target id 由排序字典二分得到）
   auto t7 = now_us();
   auto it = std::lower_bound(d.table.begin(), d.table.end(), std::string("beijing"));
-  uint32_t target = static_cast<uint32_t>(it - d.table.begin());
+  uint32_t target = (it == d.table.end() || *it != "beijing")
+                        ? std::numeric_limits<uint32_t>::max()
+                        : static_cast<uint32_t>(it - d.table.begin());
   std::vector<uint32_t> hits = scan_eq(zones, d.codes, target);
   auto t8 = now_us();
   uint64_t col_sum = 0;
