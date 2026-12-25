@@ -137,9 +137,10 @@ int run_self_tests() {
     std::vector<Zone> zones = compute_zones(d.codes);
     if (!check(d.table.size() == 600, "unique_dict")) return 1;
     if (!check(scan_eq(zones, d.codes, 99999u).empty(), "out_of_range_target")) return 1;
+    // 字典按字符串字典序排列，因此只校验命中位置对应的原始值，不假设数字序
     for (uint32_t i = 0; i < 600; ++i) {
       std::vector<uint32_t> hits = scan_eq(zones, d.codes, i);
-      if (!check(hits.size() == 1 && hits[0] == 599u - i, "unique_hit")) return 1;
+      if (!check(hits.size() == 1 && vals[hits[0]] == d.table[i], "unique_hit")) return 1;
     }
   }
 
