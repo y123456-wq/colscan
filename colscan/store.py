@@ -104,27 +104,39 @@ class ColumnStore:
         >>> s.aggregate('g', 'v', [0,1,2], 'sum') == {'a': 3, 'b': 3}
         True
         """
-        g, v = self.columns[group_col], self.columns[value_col]
-        # 取紧凑数组：编码列用整数 id，数值列用原值列表
-        gseq = g.codes if g.encode else g.values
-        # 度量列始终用原始值（金额等高基数列不编码；编码列也还原原值再聚合）
-        if v.encode:
-            raw_v = [v.table[c] for c in v.codes]
-        else:
-            raw_v = v.values
+        return self.group_by([group_col], value_col, row_ids, agg)
+
+    def group_by(self, group_cols, value_col, row_ids, agg='sum'):
+        """多列分组聚合：分组键为整数 id 元组，末次统一还原字典值。
+
+        单列分组时键直接返回标量；多列分组时用 '|' 拼接可读标签。
+        >>> s = ColumnStore({'a': ['x','x','y'], 'b': ['p','q','p'], 'v': [1,2,3]}, encode=False)
+        >>> s.group_by(['a','b'], 'v', [0,1,2], 'sum') == {'x|p': 1, 'x|q': 2, 'y|p': 3}
+        True
+        """
+        if not group_cols:
+            raise ValueError('group_cols must not be empty')
+        if agg not in ('sum', 'count', 'avg'):
+            raise ValueError('unsupported agg: %s' % agg)
+        cols = [self.columns[c] for c in group_cols]
+        v = self.columns[value_col]
+        seqs = [(c.codes if c.encode else c.values) for c in cols]
+        raw_v = [v.table[c] for c in v.codes] if v.encode else v.values
         acc = {}
         for i in row_ids:
-            key = gseq[i]
-            val = raw_v[i]
+            key = tuple(seq[i] for seq in seqs)
             if key not in acc:
                 acc[key] = [0.0, 0]
-            acc[key][0] += val
+            acc[key][0] += raw_v[i]
             acc[key][1] += 1
-        lookup = (lambda k: g.table[k]) if g.encode else (lambda k: k)
-        if agg == 'sum':
-            return {lookup(k): round(x[0], 6) for k, x in acc.items()}
-        if agg == 'count':
-            return {lookup(k): x[1] for k, x in acc.items()}
-        if agg == 'avg':
-            return {lookup(k): round(x[0] / x[1], 6) for k, x in acc.items()}
-        raise ValueError('unsupported agg: %s' % agg)
+        decoded = {}
+        for key, (total, cnt) in acc.items():
+            labels = tuple(c.table[key[p]] if c.encode else key[p] for p, c in enumerate(cols))
+            label = labels[0] if len(labels) == 1 else '|'.join(str(x) for x in labels)
+            if agg == 'sum':
+                decoded[label] = round(total, 6)
+            elif agg == 'count':
+                decoded[label] = cnt
+            else:
+                decoded[label] = round(total / cnt, 6)
+        return decoded

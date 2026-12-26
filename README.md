@@ -22,11 +22,14 @@
 colscan/
   colscan/
     encoding.py   # 字典编码、RLE 编解码、字节估算
-    store.py      # Column / ColumnStore、Zone Map、谓词下推、分组聚合
+    store.py      # Column / ColumnStore、Zone Map、谓词下推、单列/多列分组聚合
+    io.py         # CSV 读取、谓词与查询值解析
+    __main__.py   # 命令行入口：python -m colscan query ...
   cpp/
     colscan_core.cpp  # C++ 核心：保序字典编码 + RLE + Zone Map 跳块 + 谓词下推
   tests/
-    test_colscan.py   # 10 个单元测试：编码对拍、Zone Map、过滤、聚合
+    test_colscan.py   # 编码对拍、Zone Map、过滤、聚合
+    test_io_cli.py    # CSV IO、多列 group_by 与命令行端到端
     test_cpp_equiv.py # C++ 与 Python 的一致性对拍（CI 上编译运行）
   bench.py         # 可复现 benchmark（固定 seed=42）
   bench_matrix.py  # 4 分布 × 3 规模矩阵，逐格行式/列式对拍
@@ -47,12 +50,21 @@ store = ColumnStore({
 # 谓词下推：Zone Map 先跳块，再逐行过滤
 ids = store.scan_filter('city', '==', 'bj')      # [0, 1, 4]
 
-# 分组聚合：sum / count / avg
+# 分组聚合：sum / count / avg，支持多列分组
 store.aggregate('city', 'amount', ids, 'sum')    # {'bj': 80}
+store.group_by(['city', 'status'], 'amount', [0,1,2,3,4], 'sum')
+```
+
+命令行直接查询 CSV：
+
+```bash
+python -m colscan query data.csv \
+  --filter "city==bj" --filter "amount>=10" \
+  --group city,status --agg sum --value amount --out result.json
 ```
 
 ```bash
-python -m unittest discover -s tests -v   # 10 Python tests (+2 C++ 对拍，需 g++)
+python -m unittest discover -s tests -v   # Python 单测（+2 C++ 对拍，需 g++）
 python bench.py                           # 单布局 benchmark
 python bench_matrix.py                    # 多分布 × 多规模矩阵，生成 docs/benchmark-matrix.md
 ```
@@ -116,10 +128,25 @@ CI 上 `tests/test_cpp_equiv.py` 进一步把 C++ 结果与 Python `ColumnStore`
 ## 测试
 
 覆盖：字典/RLE 编解码往返、空输入、Zone Map 边界、等值/范围过滤、无命中、
-sum/count/avg 聚合、编码列与行存结果对拍；外加 C++ 核心与 Python 的一致性对拍。
-12 个 Python 测试在 CI 上运行（C++ 对拍测试在无 g++ 的本机自动跳过）；CI 另跑
+sum/count/avg 单列与多列 group_by、CSV IO 与命令行端到端、编码列与行存结果对拍；
+外加 C++ 核心与 Python 的一致性对拍。
+19 个 Python 测试在 CI 上运行（C++ 对拍测试在无 g++ 的本机自动跳过）；CI 另跑
 12 格 benchmark 矩阵对拍、C++ 边界自测与 ASan/UBSan 编译运行，覆盖空输入、块边界与越界目标。
 
 ## License
 
 MIT
+
+## 开源与验证
+
+### 本地复现
+
+- `python -m unittest discover -s tests -v`
+- `python bench_matrix.py --check`
+- `g++ -O2 -std=c++17 -o build/colscan_core cpp/colscan_core.cpp && ./build/colscan_core --self-test`
+
+持续集成配置见本仓库 Actions 页。
+
+### 适用边界
+
+列式查询引擎原型，非生产级数据库。4 分布 × 3 规模对照矩阵显示聚集分布跳块收益明显；乱序、低基数字典编码裁剪块比例为 0%，高基数自动关闭编码以避免字典膨胀。
